@@ -399,7 +399,8 @@ impl Configuration {
     }
 
     /// 宿主回调的客户端：插件在调用之外（后台任务）回调宿主时用它。没有可用的回调端点时同样有客户端，回调以
-    /// `plugins.host.unavailable` 失败（`handshake.md` §4）。
+    /// `plugins.host.unavailable` 失败（`handshake.md` §4）；运行时收尾时它随之关闭，之后的回调同样以 `plugins.host.unavailable`
+    /// 失败、不发请求，进行中的被切断（见 [`Host`]）。
     pub fn host(&self) -> Arc<Host> {
         Arc::clone(&self.host)
     }

@@ -27,6 +27,7 @@
 - **新增** `plugin::ERROR_CODE_PLUGIN_UNEXPECTED`，公开 `ERROR_CODE_INVALID_SOURCE` 与 `ERROR_CODE_HANDSHAKE_MISMATCH`
 - **修复** 宿主写来的信封 `time` 读不出（Windows 上还有 1601 年之前）时投递以 `InvalidArgument` 拒绝（ADR-0306）
 - **修复** 插件写给宿主的错误细节超过 64 层时这个错误不带细节、其余字段照写（ADR-0320）
+- **修复** 运行时收尾时关闭回调客户端：之后经留下的 `Host` 回调不发请求、不重新连接，以 `plugins.host.unavailable` 失败，进行中的回调被切断（ADR-0328）
 - **修复** `Contract.expose` 的文档改准：空表示不对外发布，行为没变
 - **优化** `WireResult` 与 `Error` 经 `json::to_vec` 写出（含调用器编码响应）时只写一遍，不再先在缓冲里多写一遍核对，结果不变（ADR-0340）
 - **调整** 弃用 `Context::cancellation()` 与 `plugin::ERROR_CODE_UNEXPECTED`，旧名仍可用：改用 `cancellation_error()` 与 `ERROR_CODE_PLUGIN_UNEXPECTED`；`pipeline::from_fn` 照常可用

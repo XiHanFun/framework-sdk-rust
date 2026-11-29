@@ -451,7 +451,8 @@ impl Running {
         self.runtime.exit.cancel();
     }
 
-    /// 等到服务停止（`Stop` 完成、stdin 关闭或 [`Running::shutdown`]），删掉 Unix 域套接字的私有目录；状态是 `Draining` 时记为 `Stopped`。
+    /// 等到服务停止（`Stop` 完成、stdin 关闭或 [`Running::shutdown`]），关闭回调客户端（之后经留下的 [`Host`] 的回调以
+    /// `plugins.host.unavailable` 失败、不发请求，进行中的被切断），删掉 Unix 域套接字的私有目录；状态是 `Draining` 时记为 `Stopped`。
     pub async fn wait(self) -> Result<(), FrameworkError> {
         let Self { runtime, server, accept, private_directory, .. } = self;
         let mut server = server;
@@ -469,6 +470,9 @@ impl Running {
         // 服务端出错退出时同样结束健康推送；收尾的任务看到服务已停止，不再收尾
         runtime.shutdown.cancel();
         runtime.exit.cancel();
+        // 回调客户端随运行时收尾关闭（invocation.md §5，ADR-0328）：排在服务停止之后，停止钩子里的回调照常发出（收尾超过 3 秒的时限时
+        // 还没结束的除外）；插件代码留下的 Host 之后的回调不发请求、不重新连接，进行中的被切断
+        runtime.host.close();
         if let Some(directory) = private_directory {
             let _ = std::fs::remove_dir_all(directory);
         }

@@ -17,7 +17,7 @@ use super::messages::{PHASE_PUBLISH, REASON_NO_ENDPOINT, REASON_REQUEST_NOT_JSON
 use super::types::Envelope;
 use super::v1::host_client::HostClient;
 use super::{PERMISSION_MESSAGING, PERMISSION_PIPELINE, SESSION_METADATA_KEY, v1};
-use crate::invocation::{self, Context};
+use crate::invocation::{self, CancellationToken, Context};
 use crate::operation;
 use crate::primitives::{Error, Result, json};
 
@@ -37,6 +37,13 @@ use crate::primitives::{Error, Result, json};
 /// 第 2、3 项与宿主的顺序相同、给出同样的错误；`Host.Publish` 的每一项都是整批的结果。信封的 `xihantenant` 扩展不在本地核对，由宿主
 /// 逐项判定。
 ///
+/// 回调客户端已关闭（`invocation.md` §5，ADR-0328）：运行时收尾时（[`Running::wait`](super::Running::wait) 停止服务之后，`Stop`、
+/// stdin 关闭、SIGTERM 与 [`Running::shutdown`](super::Running::shutdown) 都经这一步）关闭它、释放与宿主的连接。插件代码留下的
+/// `Arc<Host>` 之后的回调不发请求、也不重新连接，结果与映射表「`Cancelled`，取消信号没有触发；`Unavailable`；连接失败」那一行相同：
+/// `PLUGINS_UNAVAILABLE_001` + `plugins.host.unavailable`，`reason` 为 `Unavailable: the host client is closed`，`Host.Publish` 每一项
+/// 都是它。它不是发出之前的核对，而是发出这一步本身：上面四项与 [`Host::invoke_json`] 的请求编码都在它之前，不合时照旧是它们的错误。
+/// 关闭切断进行中的回调，结果同样是那一行；上下文的截止时间已到或已被取消时按第 4 项的两行。
+///
 /// 宿主的 gRPC 状态按 `invocation.md` §5 的表映射（向量 `plugin/callback-status.json`），只按表、不另按时钟或令牌改写（超时的归因交给
 /// 插件自己管道里的截止时间步骤，RFC-0003 规则 1）：`Unauthenticated` 为 `plugins.callback.session_invalid`，`PermissionDenied` 为
 /// `plugins.callback.denied`，`DeadlineExceeded` 为 `KERNEL_TIMEOUT_001`，上下文已取消时的 `Cancelled` 为 `KERNEL_CANCELLED_001`，
@@ -47,17 +54,25 @@ pub struct Host {
     endpoint: Option<Endpoint>,
     plugin: String,
     session: MetadataValue<tonic::metadata::Ascii>,
-    client: Option<HostClient<Channel>>,
+    /// 回调的 gRPC 客户端：没有可用的回调端点时为 `None`；关闭时取走，释放与宿主的连接。
+    client: Mutex<Option<HostClient<Channel>>>,
+    /// 回调客户端已关闭（ADR-0328）：之后的回调不发请求、不重新连接，进行中的回调被切断。
+    closed: CancellationToken,
     grants: Arc<Grants>,
     tenants: Arc<Tenants>,
 }
+
+/// 回调客户端已关闭时 `reason` 里状态名之后的说明（`Unavailable: the host client is closed`）：规范不规定说明，与 Go、TypeScript、
+/// Java、Python、PHP 写同一句（ADR-0349）。
+const CLOSED_CLIENT_MESSAGE: &str = "the host client is closed";
 
 /// 对象袋里放宿主客户端的类型。
 #[derive(Clone)]
 pub(crate) struct HostHandle(pub(crate) Arc<Host>);
 
 /// 取当前调用的宿主客户端：运行时在每次 `Invoke` 与 `HandleEvent` 的上下文里放入它；上下文不是运行时交给处理器的（不在插件的调用里）
-/// 时为 `None`。宿主没有给出能连的回调端点时同样有客户端，回调以 `plugins.host.unavailable` 失败。
+/// 时为 `None`。宿主没有给出能连的回调端点时同样有客户端，回调以 `plugins.host.unavailable` 失败；运行时收尾之后它已关闭，回调同样以
+/// `plugins.host.unavailable` 失败、不发请求（见 [`Host`]）。
 pub fn host(ctx: &Context) -> Option<Arc<Host>> {
     ctx.item::<HostHandle>().map(|handle| Arc::clone(&handle.0))
 }
@@ -103,7 +118,17 @@ impl Host {
         let client = endpoint.clone().map(|endpoint| {
             HostClient::new(tonic::transport::Endpoint::from_static("http://xihan.plugin.host").connect_with_connector_lazy(Connector { endpoint }))
         });
-        Ok(Self { endpoint, plugin: plugin.to_owned(), session, client, grants, tenants })
+        Ok(Self { endpoint, plugin: plugin.to_owned(), session, client: Mutex::new(client), closed: CancellationToken::new(), grants, tenants })
+    }
+
+    /// 关闭回调客户端（`invocation.md` §5「回调客户端已关闭」，ADR-0328）：运行时收尾时调用。之后的回调在本地核对之后不发请求、不重新
+    /// 连接，进行中的回调被切断，结果都是 `plugins.host.unavailable`（`reason` 为 `Unavailable: the host client is closed`）；重复调用
+    /// 什么都不做。
+    pub(crate) fn close(&self) {
+        // 先置上已关闭再释放连接：进行中的回调醒来时一定看得到已关闭，按它报结果，不落到 gRPC 库自己的状态与文字
+        self.closed.cancel();
+        // 只释放这里留着的一份；进行中的回调各自持有的那份在它们被切断、返回时丢弃，最后一份丢弃时连接关闭
+        drop(self.client.lock().unwrap_or_else(PoisonError::into_inner).take());
     }
 
     /// 回调用的宿主端点：`XIHAN_PLUGIN_HOST_ADDRESS` 里第一个本运行时能连的项；没有时为 `None`，回调以 `plugins.host.unavailable` 失败。
@@ -113,16 +138,20 @@ impl Host {
 
     /// 以插件身份经宿主的完整管道调用一个操作（`Host.Invoke`），成功时返回响应载荷；`payload` 是请求类型的 JSON，空等价于 `{}`。
     ///
-    /// 宿主的业务失败原样返回（`Status.error` 按 `invocation.md` §3 读入）；本地核对与 gRPC 状态的映射见 [`Host`]。调用随上下文的
-    /// 截止时间设置 gRPC 截止时间，上下文取消时放弃这次调用。
+    /// 宿主的业务失败原样返回（`Status.error` 按 `invocation.md` §3 读入）；本地核对、已关闭与 gRPC 状态的映射见 [`Host`]。调用随上下文的
+    /// 截止时间设置 gRPC 截止时间，上下文取消或回调客户端关闭时放弃这次调用。
     pub async fn invoke(&self, ctx: &Context, operation: &str, payload: impl Into<Vec<u8>>) -> Result<Vec<u8>> {
         let rpc = Rpc::Invoke(operation);
-        let mut client = self.check(ctx, rpc)?;
+        self.check(ctx, rpc)?;
+        let mut client = self.sender(rpc)?;
         let request = self.request(ctx, v1::InvokeRequest { operation: operation.to_owned(), payload: payload.into(), metadata: Some(metadata_of(ctx)) });
         let response = tokio::select! {
             biased;
-            // 上下文取消就放弃这次调用：丢弃请求的 future 会让 gRPC 取消它，宿主那边随之取消
+            // 上下文取消就放弃这次调用：丢弃请求的 future 会让 gRPC 取消它，宿主那边随之取消。排在已关闭之前：截止时间已到或调用方
+            // 取消时按映射表相应的行，不按已关闭
             () = ctx.done() => return Err(self.abandoned(ctx, rpc)),
+            // 回调途中客户端关闭同样放弃这次调用；排在应答之前，关闭之后不会再把请求交给 gRPC
+            () = self.closed.cancelled() => return Err(self.closed_failure(rpc)),
             response = client.invoke(request) => response,
         };
         match response {
@@ -138,16 +167,17 @@ impl Host {
     /// [`json::to_vec`] 写成载荷（类型化的写法：非有限的浮点写不出，写出的文本嵌套超过 64 层、有重复成员或 `RawValue` 里有孤立代理项
     /// 的转义也写不出，ADR-0340），响应载荷按 [`json::from_slice`] 读成 `Res`（先过共同的 JSON 读取检查，数字按值模型）。
     ///
-    /// 发出之前的核对（回调端点、权限、租户、截止时间与取消，见 [`Host`]）先于编码。之后请求写不出时不发请求，响应读不成 `Res` 时
-    /// 丢掉响应，两者都是插件一侧的失败 `PLUGINS_UNEXPECTED_001` + `plugins.process.failed`：`phase` 为操作 ID，`reason` 分别是
-    /// `the request cannot be written as JSON` 与 `the response does not match the expected type at '<路径>'`（只写出错位置的 JSON
-    /// 路径，不带值）。宿主的业务失败与 gRPC 状态的映射同 `invoke`。
+    /// 发出之前的核对（回调端点、权限、租户、截止时间与取消，见 [`Host`]）先于编码，编码先于回调客户端已关闭（发出这一步，ADR-0328）。
+    /// 请求写不出时不发请求，响应读不成 `Res` 时丢掉响应，两者都是插件一侧的失败 `PLUGINS_UNEXPECTED_001` + `plugins.process.failed`：
+    /// `phase` 为操作 ID，`reason` 分别是 `the request cannot be written as JSON` 与 `the response does not match the expected type at
+    /// '<路径>'`（只写出错位置的 JSON 路径，不带值）。宿主的业务失败、已关闭与 gRPC 状态的映射同 `invoke`。
     pub async fn invoke_json<Req, Res>(&self, ctx: &Context, operation: &str, request: &Req) -> Result<Res>
     where
         Req: Serialize + ?Sized,
         Res: DeserializeOwned,
     {
-        // 先过发出之前的核对：不能发出的回调报的是不能发出的原因，不论它的请求写不写得出
+        // 先过发出之前的核对：不能发出的回调报的是不能发出的原因，不论它的请求写不写得出。已关闭在 invoke 里、编码之后才看：写不出
+        // 是请求本身的错误，任何时候重试都不会成功，不让暂时的不可用遮住它（ADR-0328）
         self.check(ctx, Rpc::Invoke(operation))?;
         let payload = json::to_vec(request).map_err(|_| failed(&self.plugin, operation, REASON_REQUEST_NOT_JSON))?;
         let response = self.invoke(ctx, operation, payload).await?;
@@ -157,14 +187,15 @@ impl Host {
 
     /// 经宿主的消息代理发布消息（`Host.Publish`），结果与 `envelopes` 一一对应；空列表不发请求。
     ///
-    /// 本地核对与 RPC 失败都是整批的结果：每一项都是同一个错误。宿主返回的结果数与信封数不同时，每一项都是 `PLUGINS_UNEXPECTED_001` +
-    /// `plugins.process.failed`（`phase` 为 `publish`）。宿主在这次 RPC 的上下文里发布，信封缺的租户、主体等扩展属性由宿主从上下文补齐。
+    /// 本地核对、已关闭与 RPC 失败都是整批的结果：每一项都是同一个错误（见 [`Host`]）。宿主返回的结果数与信封数不同时，每一项都是
+    /// `PLUGINS_UNEXPECTED_001` + `plugins.process.failed`（`phase` 为 `publish`）。宿主在这次 RPC 的上下文里发布，信封缺的租户、主体
+    /// 等扩展属性由宿主从上下文补齐。信封的 `data` 是字节、原样发出，没有逐项编码这一步。
     pub async fn publish(&self, ctx: &Context, envelopes: Vec<Envelope>) -> Vec<Result<()>> {
         let count = envelopes.len();
         if count == 0 {
             return Vec::new();
         }
-        let mut client = match self.check(ctx, Rpc::Publish) {
+        let mut client = match self.check(ctx, Rpc::Publish).and_then(|()| self.sender(Rpc::Publish)) {
             Ok(client) => client,
             Err(error) => return vec![Err(error); count],
         };
@@ -172,7 +203,9 @@ impl Host {
             self.request(ctx, v1::PublishRequest { envelopes: envelopes.into_iter().map(proto_envelope).collect(), metadata: Some(metadata_of(ctx)) });
         let response = tokio::select! {
             biased;
+            // 先后同 invoke：上下文结束、客户端关闭、应答
             () = ctx.done() => return vec![Err(self.abandoned(ctx, Rpc::Publish)); count],
+            () = self.closed.cancelled() => return vec![Err(self.closed_failure(Rpc::Publish)); count],
             response = client.publish(request) => response,
         };
         match response {
@@ -188,12 +221,13 @@ impl Host {
         }
     }
 
-    /// 发出之前的核对（`invocation.md` §5），依次：回调端点，权限，租户，上下文的截止时间与取消；通过时返回客户端。规范在截止时间之后
-    /// 还有元数据的一项（ADR-0347），Rust 的 Baggage 值总是合法的 UTF-8，没有这一步（见 `metadata_of`）。
-    fn check(&self, ctx: &Context, rpc: Rpc<'_>) -> Result<HostClient<Channel>> {
-        let Some(client) = &self.client else {
+    /// 发出之前的核对（`invocation.md` §5），依次：回调端点，权限，租户，上下文的截止时间与取消。规范在截止时间之后还有元数据的一项
+    /// （ADR-0347），Rust 的 Baggage 值总是合法的 UTF-8，没有这一步（见 `metadata_of`）。回调客户端已关闭不在这里，见 [`Host::sender`]。
+    fn check(&self, ctx: &Context, rpc: Rpc<'_>) -> Result<()> {
+        // 看端点而不是客户端：关闭之后客户端已被取走，没有端点仍报没有端点，已关闭排在最后
+        if self.endpoint.is_none() {
             return Err(host_unavailable(&self.plugin, REASON_NO_ENDPOINT));
-        };
+        }
         let permission = rpc.permission();
         if !self.grants.allows(permission) {
             return Err(denied(&self.plugin, permission));
@@ -205,7 +239,21 @@ impl Host {
         if ctx.is_expired(SystemTime::now()) || ctx.is_cancelled() {
             return Err(self.abandoned(ctx, rpc));
         }
-        Ok(client.clone())
+        Ok(())
+    }
+
+    /// 发出这一步（`invocation.md` §5「回调客户端已关闭」，ADR-0328）：取回调的客户端；已关闭时不发请求、不重新连接，结果是
+    /// [`Host::closed_failure`]。排在 [`Host::check`] 与请求的编码之后，调用方先过它们。
+    fn sender(&self, rpc: Rpc<'_>) -> Result<HostClient<Channel>> {
+        // check 已经排除了没有端点：这里的 None 只能是关闭时取走了。关闭先置上已关闭再取走，取到的这份若恰好在两步之间，发出时的
+        // select 先看到已关闭、不会把请求交给 gRPC
+        self.client.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or_else(|| self.closed_failure(rpc))
+    }
+
+    /// 回调客户端已关闭的结果：与映射表「`Cancelled`，取消信号没有触发；`Unavailable`；连接失败」同一行，`PLUGINS_UNAVAILABLE_001` +
+    /// `plugins.host.unavailable`，`reason` 为 `Unavailable: the host client is closed`（ADR-0328、ADR-0349）。
+    fn closed_failure(&self, rpc: Rpc<'_>) -> Error {
+        callback_failure(rpc, Code::Unavailable, CLOSED_CLIENT_MESSAGE, false, &self.plugin)
     }
 
     /// 包装请求：带会话令牌，按上下文的剩余时间设置 gRPC 截止时间（与 `metadata.deadline` 相同）。
@@ -371,9 +419,10 @@ mod tests {
     use tokio::sync::Notify;
 
     use super::super::endpoint::Network;
+    use super::super::messages::{ERROR_CODE_UNAVAILABLE, MESSAGE_HOST_UNAVAILABLE};
     use super::super::v1::host_server::{Host as HostRpc, HostServer};
     use super::*;
-    use crate::invocation::{ERROR_CODE_DEADLINE_EXCEEDED, MESSAGE_DEADLINE_EXCEEDED};
+    use crate::invocation::{ERROR_CODE_CANCELLED, ERROR_CODE_DEADLINE_EXCEEDED, MESSAGE_CANCELLED, MESSAGE_DEADLINE_EXCEEDED};
 
     /// 慢的回调服务：记下收到的请求数并通知，之后很久才应答，回调在应答之前就会被放弃。
     #[derive(Default)]
@@ -458,6 +507,64 @@ mod tests {
         let (published, ()) = tokio::join!(host.publish(&ctx, envelopes()), fire_on_arrival);
         assert_eq!(published.iter().map(|result| keyed(result.as_ref().unwrap_err())).collect::<Vec<_>>(), vec![timeout]);
         assert_eq!(slow.received.load(Ordering::SeqCst), 2, "both callbacks were sent");
+    }
+
+    /// 回调途中关闭（`invocation.md` §5，ADR-0328）：切断进行中的回调，结果是已关闭；上下文的截止时间同时已到、或调用方同时取消时按
+    /// 映射表相应的行。关闭之后的回调不发请求，重复关闭什么都不做；没有端点的客户端关闭之后仍先报没有端点。
+    #[tokio::test]
+    async fn closing_cuts_callbacks_unless_the_context_has_ended() {
+        let unavailable = (ERROR_CODE_UNAVAILABLE.to_owned(), Some(MESSAGE_HOST_UNAVAILABLE.to_owned()));
+        let reason = |error: &Error| serde_json::to_value(error.details()).unwrap()["reason"].clone();
+        let envelopes = || vec![Envelope::new("orders.created", "e1", "probe", "created")];
+
+        let slow = Arc::new(SlowHost::default());
+        let host = slow_host(&slow).await;
+        let close_on_arrival = async {
+            slow.arrived.notified().await;
+            host.close();
+        };
+        let background = Context::builder().build();
+        let (invoked, ()) = tokio::join!(host.invoke(&background, "orders.get", Vec::new()), close_on_arrival);
+        let invoked = invoked.unwrap_err();
+        assert_eq!((keyed(&invoked), reason(&invoked)), (unavailable.clone(), Value::from("Unavailable: the host client is closed")));
+        // 之后的回调不发请求；重复关闭什么都不做
+        host.close();
+        let published = host.publish(&Context::builder().build(), envelopes()).await;
+        assert_eq!(published.iter().map(|result| keyed(result.as_ref().unwrap_err())).collect::<Vec<_>>(), vec![unavailable.clone()]);
+        assert_eq!(slow.received.load(Ordering::SeqCst), 1);
+
+        // 截止时间与关闭同时：按 DeadlineExceeded
+        let slow = Arc::new(SlowHost::default());
+        let host = slow_host(&slow).await;
+        let ctx = Context::builder().timeout(Duration::from_secs(60)).build();
+        let end_on_arrival = async {
+            slow.arrived.notified().await;
+            ctx.fire_deadline_now();
+            host.close();
+        };
+        let (published, ()) = tokio::join!(host.publish(&ctx, envelopes()), end_on_arrival);
+        let timeout = (ERROR_CODE_DEADLINE_EXCEEDED.to_owned(), Some(MESSAGE_DEADLINE_EXCEEDED.to_owned()));
+        assert_eq!(published.iter().map(|result| keyed(result.as_ref().unwrap_err())).collect::<Vec<_>>(), vec![timeout]);
+
+        // 调用方取消与关闭同时：按「Cancelled，取消信号已触发」
+        let slow = Arc::new(SlowHost::default());
+        let host = slow_host(&slow).await;
+        let token = CancellationToken::new();
+        let ctx = Context::builder().cancellation(&token).build();
+        let end_on_arrival = async {
+            slow.arrived.notified().await;
+            token.cancel();
+            host.close();
+        };
+        let (invoked, ()) = tokio::join!(host.invoke(&ctx, "orders.get", Vec::new()), end_on_arrival);
+        assert_eq!(keyed(&invoked.unwrap_err()), (ERROR_CODE_CANCELLED.to_owned(), Some(MESSAGE_CANCELLED.to_owned())));
+
+        // 没有端点是发出之前的第一项，已关闭是发出这一步：先报没有端点
+        let grants = Arc::new(Grants::new(Vec::new()));
+        let nowhere = Host::new(None, "probe.plugin", "token", grants, Arc::default()).unwrap();
+        nowhere.close();
+        let invoked = nowhere.invoke(&Context::builder().build(), "orders.get", Vec::new()).await.unwrap_err();
+        assert_eq!((keyed(&invoked), reason(&invoked)), (unavailable, Value::from(REASON_NO_ENDPOINT)));
     }
 
     #[test]

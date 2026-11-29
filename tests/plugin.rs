@@ -2,7 +2,8 @@
 //! `plugin/protocol-versions.json`、`plugin/binding-properties.json`（插件一侧的 `reading`，ADR-0285）与 `plugin/callback-status.json`
 //! （经假的宿主端到端；`deadlines.json`、`plugin-messages.json` 与回调映射的全部用例在 crate 内的单元测试回放），再以扮演宿主的 gRPC
 //! 客户端核对：启动前的核对、握手、会话令牌、调用次序、配置节、绑定与属性、就绪、健康、停止与收尾、调用与投递的核对顺序、上下文还原、
-//! 错误的写出与读入、回调的本地核对、元数据与状态映射，以及信封的 `time` 与 `dataschema` 在投递与发布两个方向上的读写。
+//! 错误的写出与读入、回调的本地核对、元数据与状态映射、运行时收尾之后与收尾时进行中的回调（回调客户端已关闭），以及信封的 `time` 与
+//! `dataschema` 在投递与发布两个方向上的读写。
 
 mod common;
 
@@ -1691,11 +1692,13 @@ async fn the_platform_endpoint_is_private() {
 /// 回调服务收到的一次请求：会话令牌、`grpc-timeout` 头与请求。
 type Received<T> = (Option<String>, Option<String>, T);
 
-/// 扮演宿主的回调服务：记下收到的请求，按操作 ID 或主题应答。
+/// 扮演宿主的回调服务：记下收到的请求与接受的连接数，按操作 ID 或主题应答。
 #[derive(Default)]
 struct FakeHost {
     invokes: Mutex<Vec<Received<v1::InvokeRequest>>>,
     publishes: Mutex<Vec<Received<v1::PublishRequest>>>,
+    /// 接受过的 TCP 连接数：回调客户端有没有重新连接。
+    connections: AtomicUsize,
 }
 
 struct FakeHostService(Arc<FakeHost>);
@@ -1759,6 +1762,9 @@ impl HostRpc for FakeHostService {
         if let Some(status) = scripted_status(&topic) {
             return Err(status);
         }
+        if topic == "slow" {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
         let results = match topic.as_str() {
             "short" => vec![v1::Status { ok: true, error: None }; count - 1],
             "noerror" => vec![v1::Status { ok: false, error: None }; count],
@@ -1773,7 +1779,12 @@ async fn fake_host(host: &Arc<FakeHost>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let service = HostServer::new(FakeHostService(Arc::clone(host)));
-    tokio::spawn(tonic::transport::Server::builder().serve_with_incoming(service, tokio_stream::wrappers::TcpListenerStream::new(listener)));
+    let counted = Arc::clone(host);
+    let incoming = tokio_stream::StreamExt::map(tokio_stream::wrappers::TcpListenerStream::new(listener), move |accepted| {
+        counted.connections.fetch_add(1, Ordering::SeqCst);
+        accepted
+    });
+    tokio::spawn(tonic::transport::Server::builder().serve_with_incoming(service, incoming));
     let unreachable = if cfg!(windows) { "unix /tmp/xihan-host/host.sock" } else { r"npipe \\.\pipe\xihan-host" };
     format!("{unreachable};tcp {address}")
 }
@@ -1950,6 +1961,143 @@ async fn callbacks_to_an_unreachable_host_are_unavailable() {
     assert_eq!((code.as_str(), key.as_str(), details["id"].as_str()), ("PLUGINS_UNAVAILABLE_001", "plugins.host.unavailable", Some(ID)));
     assert!(details["reason"].as_str().unwrap().starts_with("Unavailable: "), "{details}");
     stop(&mut client, running).await;
+}
+
+/// 把配置钩子拿到的宿主客户端留下来：插件代码可以把 `Arc<Host>` 留到运行时收尾之后。
+struct KeptHost(Arc<Mutex<Option<Arc<plugin::Host>>>>);
+
+impl Hooks for KeptHost {
+    fn configure<'a>(&'a self, configuration: &'a Configuration) -> BoxFuture<'a, Result<()>> {
+        *self.0.lock().unwrap() = Some(configuration.host());
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// 起一个留下宿主客户端的插件并握手、配置、启动（两种回调的权限都已授予），返回留下的客户端。
+async fn keeping_host(address: &str) -> (Running, Client, Arc<plugin::Host>) {
+    let kept = Arc::new(Mutex::new(None));
+    let plugin = Plugin::new(MANIFEST).with_hooks(KeptHost(Arc::clone(&kept))).with_network(Network::Tcp).with_logger(Logger::new(Buffer::default()));
+    let running = plugin.start(launch_with(address)).await.unwrap();
+    let mut client = connect(running.endpoint()).await;
+    open(&mut client, &[plugin::PERMISSION_PIPELINE, plugin::PERMISSION_MESSAGING]).await;
+    let host = kept.lock().unwrap().clone().expect("the configure hook keeps the host client");
+    (running, client, host)
+}
+
+/// 结果写成测试里比较的形态：`"ok"`，或错误的码、键与细节。
+fn compared<T>(result: &Result<T>) -> Value {
+    match result {
+        Ok(_) => json!("ok"),
+        Err(error) => json!({"code": error.code(), "key": error.message_key(), "details": error.details()}),
+    }
+}
+
+/// 回调客户端已关闭的结果（`invocation.md` §5，ADR-0328）：与连接失败同一行，`reason` 与其他 SDK 同一句（ADR-0349）。
+fn closed() -> Value {
+    json!({"code": "PLUGINS_UNAVAILABLE_001", "key": "plugins.host.unavailable", "details": {"id": ID, "reason": "Unavailable: the host client is closed"}})
+}
+
+/// 等假的宿主收到这么多次回调（`Host.Invoke` 与 `Host.Publish` 合计）。
+async fn arrived(fake: &FakeHost, count: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fake.invokes.lock().unwrap().len() + fake.publishes.lock().unwrap().len() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the callbacks reach the host");
+}
+
+/// 运行时收尾之后（`Stop` 或收尾请求，`Running::wait` 返回）插件代码留下的 `Host` 已关闭（`invocation.md` §5，ADR-0328）：回调不发请求、
+/// 不重新连接，结果是 `plugins.host.unavailable`；它是发出这一步，发出之前的核对与请求的编码照旧在它之前。
+#[tokio::test]
+async fn callbacks_after_the_runtime_has_finished_are_not_sent() {
+    for via_stop in [true, false] {
+        let fake = Arc::new(FakeHost::default());
+        let address = fake_host(&fake).await;
+        let (running, mut client, host) = keeping_host(&address).await;
+        let background = || Context::builder().build();
+        // 收尾之前回调一次，连接已经建立
+        assert_eq!(host.invoke(&background(), "host.echo", "{}").await.unwrap(), br#"{"echoed":true}"#);
+        if via_stop {
+            stop(&mut client, running).await;
+        } else {
+            running.shutdown();
+            tokio::time::timeout(Duration::from_secs(3), running.wait()).await.unwrap().unwrap();
+        }
+
+        assert_eq!(compared(&host.invoke(&background(), "host.echo", "{}").await), closed(), "via_stop={via_stop}");
+        let typed: Result<Quantity> = host.invoke_json(&background(), "host.mirror", &Quantity { quantity: 2.5 }).await;
+        assert_eq!(compared(&typed), closed());
+        let envelopes =
+            vec![Envelope::new("orders.events", "e0", "urn:test", "orders.created"), Envelope::new("orders.events", "e1", "urn:test", "orders.created")];
+        assert_eq!(host.publish(&background(), envelopes).await.iter().map(compared).collect::<Vec<_>>(), [closed(), closed()]);
+        assert!(host.publish(&background(), Vec::new()).await.is_empty());
+
+        // 请求写不出是请求本身的错误，排在已关闭之前（ADR-0328）
+        let unwritable: Result<Quantity> = host.invoke_json(&background(), "host.mirror", &Quantity { quantity: f64::NAN }).await;
+        let not_json = json!({"code": "PLUGINS_UNEXPECTED_001", "key": "plugins.process.failed",
+                              "details": {"id": ID, "phase": "host.mirror", "reason": "the request cannot be written as JSON"}});
+        assert_eq!(compared(&unwritable), not_json);
+        // 发出之前的核对（租户、截止时间与取消）同样在已关闭之前，整批的结果仍是它们的错误
+        let foreign = background().with_baggage(BAGGAGE_TENANT, "t9");
+        let tenant_denied = json!({"code": "PLUGINS_DENIED_002", "key": "plugins.callback.tenant_denied", "details": {"id": ID, "tenant": "t9"}});
+        assert_eq!(compared(&host.invoke(&foreign, "host.echo", "{}").await), tenant_denied);
+        let envelope = || vec![Envelope::new("orders.events", "e0", "urn:test", "orders.created")];
+        assert_eq!(host.publish(&foreign, envelope()).await.iter().map(compared).collect::<Vec<_>>(), [tenant_denied]);
+        let expired = Context::builder().timeout(Duration::from_millis(1)).build();
+        expired.done().await;
+        assert_eq!(compared(&host.invoke(&expired, "host.echo", "{}").await)["code"], "KERNEL_TIMEOUT_001");
+        let token = xihan_framework::invocation::CancellationToken::new();
+        token.cancel();
+        let cancelled = Context::builder().cancellation(&token).build();
+        assert_eq!(compared(&host.publish(&cancelled, envelope()).await[0])["code"], "KERNEL_CANCELLED_001");
+
+        // 只有收尾之前那一次发出去了，也没有新的连接
+        assert_eq!((fake.invokes.lock().unwrap().len(), fake.publishes.lock().unwrap().len()), (1, 0));
+        assert_eq!(fake.connections.load(Ordering::SeqCst), 1);
+    }
+
+    // 收尾之前没有回调过（连接是惰性的）：收尾之后的回调也不建立连接
+    let fake = Arc::new(FakeHost::default());
+    let address = fake_host(&fake).await;
+    let (running, _client, host) = keeping_host(&address).await;
+    running.shutdown();
+    tokio::time::timeout(Duration::from_secs(3), running.wait()).await.unwrap().unwrap();
+    assert_eq!(compared(&host.invoke(&Context::builder().build(), "host.echo", "{}").await), closed());
+    assert_eq!((fake.invokes.lock().unwrap().len(), fake.connections.load(Ordering::SeqCst)), (0, 0));
+}
+
+/// 回调进行中运行时收尾（`invocation.md` §5，ADR-0328）：关闭切断进行中的回调，结果与已关闭相同；调用里的回调在收尾时已随调用的取消
+/// 令牌被放弃，按「`Cancelled`，取消信号已触发」。假的宿主要 2 秒才应答，切断之后不等它。
+#[tokio::test]
+async fn closing_cuts_callbacks_in_flight() {
+    let fake = Arc::new(FakeHost::default());
+    let address = fake_host(&fake).await;
+    let (running, _client, host) = keeping_host(&address).await;
+    let invoking = Arc::clone(&host);
+    let invoked = tokio::spawn(async move { invoking.invoke(&Context::builder().build(), "host.slow", "{}").await });
+    let publishing = Arc::clone(&host);
+    let envelopes = vec![Envelope::new("slow", "e0", "urn:test", "orders.created"), Envelope::new("slow", "e1", "urn:test", "orders.created")];
+    let published = tokio::spawn(async move { publishing.publish(&Context::builder().build(), envelopes).await });
+    arrived(&fake, 2).await;
+    let started = Instant::now();
+    running.shutdown();
+    tokio::time::timeout(Duration::from_secs(3), running.wait()).await.unwrap().unwrap();
+    assert_eq!(compared(&invoked.await.unwrap()), closed());
+    assert_eq!(published.await.unwrap().iter().map(compared).collect::<Vec<_>>(), [closed(), closed()]);
+    assert!(started.elapsed() < Duration::from_secs(2), "the cut callbacks do not wait for the host: {:?}", started.elapsed());
+
+    let fake = Arc::new(FakeHost::default());
+    let address = fake_host(&fake).await;
+    let (recorder, log) = (Arc::new(Recorder::default()), Buffer::default());
+    let (running, mut client) = serving(&recorder, &log, launch_with(&address)).await;
+    let relayed = tokio::spawn(async move { invoke(&mut client, "orders.relay", r#"{"operation":"host.slow"}"#, None).await });
+    arrived(&fake, 1).await;
+    running.shutdown();
+    tokio::time::timeout(Duration::from_secs(3), running.wait()).await.unwrap().unwrap();
+    let relayed = relayed.await.unwrap();
+    assert_eq!(keyed(relayed.status.as_ref()), ("KERNEL_CANCELLED_001".to_owned(), "kernel.invocation.cancelled".to_owned(), Value::Null));
 }
 
 #[derive(Deserialize)]
