@@ -524,6 +524,7 @@ const BUILTIN_TEMPLATES: &[(&str, &str)] = &[
     ("primitives.manifest.duplicate_requires", "Manifest '{id}' declares the same capability ID more than once in 'requires'."),
     ("primitives.manifest.isolation_not_allowed", "Manifest '{id}' is not a plugin and must not declare 'isolation' or 'permissions'."),
     ("primitives.manifest.isolation_required", "Plugin manifest '{id}' must declare 'isolation'."),
+    ("primitives.manifest.node_roles_not_allowed", "Plugin manifest '{id}' must not declare 'nodeRoles'."),
 ];
 
 /// SDK 自带的消息目录：只有 [`DEFAULT_LOCALE`]，内容是 SDK 与宿主共用的内核错误模板；打开 feature `plugin` 时另有插件运行时

@@ -68,6 +68,12 @@ pub const MESSAGE_DUPLICATE_REQUIRES: &str = "primitives.manifest.duplicate_requ
 /// 绑定名重复；参数 `id`。
 pub const MESSAGE_DUPLICATE_BINDINGS: &str = "primitives.manifest.duplicate_bindings";
 
+/// 插件声明了节点角色（ADR-0370）；参数 `id`。
+pub const MESSAGE_NODE_ROLES_NOT_ALLOWED: &str = "primitives.manifest.node_roles_not_allowed";
+
+/// 节点角色名的最大长度（RFC-0002「节点角色」第 3 条）。
+pub const NODE_ROLE_MAX_LENGTH: usize = 64;
+
 named_enum! {
     /// 清单种类；名字是清单里的小写名。
     ///
@@ -124,6 +130,11 @@ pub fn is_manifest_id(id: &str) -> bool {
 /// 判断能力 ID 是否符合 `<领域>.<能力>`：`^[a-z][a-z0-9]*\.[a-z][a-z0-9-]*$`。
 pub fn is_capability_id(id: &str) -> bool {
     shape::is_capability_id(id)
+}
+
+/// 判断节点角色名是否合文法：`^[a-z][a-z0-9-]*$`，不超过 [`NODE_ROLE_MAX_LENGTH`] 个字符（RFC-0002「节点角色」第 3 条，ADR-0370）。
+pub fn is_node_role(role: &str) -> bool {
+    shape::is_node_role(role)
 }
 
 /// 返回清单 ID 或能力 ID 的领域段；都不合法时为 `None`。
@@ -377,6 +388,11 @@ pub struct Manifest {
     /// 激活事件；没写时为 `["onStartup"]`，写了就至少一项，空数组不合法。
     #[serde(default = "default_activation", deserialize_with = "non_empty")]
     pub activation: Vec<String>,
+    /// 特性需要的节点角色（RFC-0002「节点角色」，ADR-0370）：空是不限（缺省），在每个节点上启动；非空时只在本节点角色与它相交的
+    /// 节点上启动，其余节点照常装配、不启动。每项合 [`is_node_role`] 的文法、不重复；写了就至少一项，空数组不合法，空时不写出；
+    /// 插件清单不得声明（[`MESSAGE_NODE_ROLES_NOT_ALLOWED`]）。
+    #[serde(rename = "nodeRoles", default, deserialize_with = "listed_roles", skip_serializing_if = "Vec::is_empty")]
+    pub node_roles: Vec<String>,
     /// 插件所需权限，宿主配置授予。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<String>,
@@ -402,6 +418,7 @@ impl Manifest {
             bindings: Vec::new(),
             contributes: Contributions::default(),
             activation: default_activation(),
+            node_roles: Vec::new(),
             permissions: Vec::new(),
             entry: None,
         }
@@ -442,7 +459,8 @@ impl Manifest {
     /// 字段的格式按 [`read`] 第 3 步的同一套 Schema 核对，说明里带出第一处问题的路径，如 `$.provides[0].version`。跨字段约束按这个
     /// 顺序（RFC-0002 解析规则 2 第 4 步）：插件必须声明隔离（[`MESSAGE_ISOLATION_REQUIRED`]），非插件不得声明隔离或权限
     /// （[`MESSAGE_ISOLATION_NOT_ALLOWED`]），提供、依赖的能力 ID 与绑定名不得重复（[`MESSAGE_DUPLICATE_PROVIDES`]、
-    /// [`MESSAGE_DUPLICATE_REQUIRES`]、[`MESSAGE_DUPLICATE_BINDINGS`]），带消息键，参数只有 `id`。
+    /// [`MESSAGE_DUPLICATE_REQUIRES`]、[`MESSAGE_DUPLICATE_BINDINGS`]），插件不得声明节点角色（[`MESSAGE_NODE_ROLES_NOT_ALLOWED`]），
+    /// 带消息键，参数只有 `id`。
     pub fn validate(&self) -> Result<(), FrameworkError> {
         // 写出的文本总是 JSON；再按读取的同一套 Schema 核对，字段的格式与读取报得一样
         let node = json::parse(render(self).as_bytes())
@@ -472,6 +490,10 @@ impl Manifest {
         }
         if has_duplicates(self.bindings.iter().map(|binding| binding.name.as_str())) {
             return Some(MESSAGE_DUPLICATE_BINDINGS);
+        }
+        // 排在已有约束之后，以前的清单报出的错误不变（ADR-0370）
+        if self.kind == Kind::Plugin && !self.node_roles.is_empty() {
+            return Some(MESSAGE_NODE_ROLES_NOT_ALLOWED);
         }
         None
     }
@@ -503,7 +525,7 @@ fn reading_error(key: &str, name: &str, value: &str) -> FrameworkError {
 ///    按 Schema 里 `required` 的顺序报缺少的成员。接口版本是不带前导零的正整数、不超过 2147483647，只有 `requires[].version` 可以带
 ///    一个 `^`；`contributes.operations` 的每一项按操作 ID 的规则，含不超过 128 个字符（[`operation::is_id`](crate::operation::is_id)）；
 ///    `activation` 至少一项，`onEvent:` 的模式可以带下划线、`onOperation:` 的不行；`contributes.permissions` 不得重复，路径是第二次
-///    出现的项。
+///    出现的项；`nodeRoles` 至少一项，每项合 [`is_node_role`]，不得重复，路径是第二次出现的项。
 /// 4. 跨字段约束：同 [`Manifest::validate`] 的顺序与消息键，参数只有 `id`。
 ///
 /// 只有 Wasm 插件能贡献中间件是宿主在发现插件时的核对（`PLUGINS_VALIDATION_001`），读取不管。
@@ -538,8 +560,8 @@ pub fn read_file(path: impl AsRef<Path>) -> Result<Manifest, FrameworkError> {
 /// 两个空格缩进，换行只用 LF，末尾不换行，成员名与值之间是 `: `；空数组写 `[]`，非空数组每项一行。成员顺序固定：`$schema`
 /// （总写 [`SCHEMA_URI`]）、`id`、`package`、`version`、`primitives`、`stability`、`kind`、`role`（缺省写 `provider`）、`isolation`、
 /// `provides`、`requires`（每项都写 `optional`）、`bindings`（每项都写 `required`）、`contributes`（`pipeline`、`operations`、
-/// `config`、`permissions`、`health`）、`activation`（缺省写 `["onStartup"]`）、`permissions`、`entry`；没有值的可选成员不写，
-/// 列表总写。接口版本写成不带 `^` 的十进制文本，字符串只转义 `"`、`\` 与控制字符。
+/// `config`、`permissions`、`health`）、`activation`（缺省写 `["onStartup"]`）、`nodeRoles`、`permissions`、`entry`；没有值的可选
+/// 成员不写，列表总写（`nodeRoles` 例外，空时不写）。接口版本写成不带 `^` 的十进制文本，字符串只转义 `"`、`\` 与控制字符。
 pub fn write(manifest: &Manifest) -> Result<String, FrameworkError> {
     manifest.validate()?;
     Ok(render(manifest))
@@ -607,8 +629,12 @@ fn render(manifest: &Manifest) -> String {
         ("bindings", Out::List(bindings.collect())),
         ("contributes", Out::Object(contributions)),
         ("activation", Out::List(manifest.effective_activation().into_iter().map(Out::Text).collect())),
-        ("permissions", texts(&manifest.permissions)),
     ]);
+    // 空是不限，不写出：没有它的清单写出的文本不变（ADR-0370）
+    if !manifest.node_roles.is_empty() {
+        root.push(("nodeRoles", texts(&manifest.node_roles)));
+    }
+    root.push(("permissions", texts(&manifest.permissions)));
     if let Some(entry) = &manifest.entry {
         root.push(("entry", Out::Text(entry)));
     }
@@ -683,6 +709,15 @@ fn non_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, 
         return Err(serde::de::Error::custom("the activation must list at least one event"));
     }
     Ok(events)
+}
+
+/// 写了就至少一项：`nodeRoles` 缺失才是不限，空数组不合法（RFC-0002 解析规则 2，ADR-0370）。
+fn listed_roles<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let roles = Vec::<String>::deserialize(deserializer)?;
+    if roles.is_empty() {
+        return Err(serde::de::Error::custom("the node roles must list at least one role"));
+    }
+    Ok(roles)
 }
 
 /// 接口版本的线上编码：数字字符串。

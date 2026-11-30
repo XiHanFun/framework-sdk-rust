@@ -19,6 +19,7 @@
 
 ### 变更
 
+- **新增** 清单的可选成员 `nodeRoles`（`Manifest.node_roles`）与 `manifest::is_node_role`、`NODE_ROLE_MAX_LENGTH`：按规范读取、校验与写出，插件清单声明它时以 `primitives.manifest.node_roles_not_allowed` 拒绝（ADR-0370）
 - **新增** `plugin::Binding.properties`：`Configure` 下发的绑定属性交给配置钩子（ADR-0285）
 - **新增** `plugin::Envelope.data_schema` 与 `with_data_schema`：发布与投递原样带上 CloudEvents `dataschema`（ADR-0305）
 - **新增** `Host::invoke_json`、`Envelope::with_json_data` 与 `data_as`，公开 `json::to_vec`；`json::to_vec` 写出的文本嵌套超过 64 层、有重复成员或 `RawValue` 里有孤立代理项的转义时返回 `PRIMITIVES_VALIDATION_001` 的错误、不交出文本（ADR-0340）

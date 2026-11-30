@@ -78,6 +78,8 @@ const MANIFEST: Shape = Shape {
         ("bindings", Rule::List { item: &Rule::Object(&BINDING), min: 0, unique: false }),
         ("contributes", Rule::Object(&CONTRIBUTIONS)),
         ("activation", Rule::List { item: &Rule::Text(is_activation_event), min: 1, unique: false }),
+        // 写了就至少一项、不重复，缺省才是不限（ADR-0370）
+        ("nodeRoles", Rule::List { item: &Rule::Text(is_node_role), min: 1, unique: true }),
         ("permissions", Rule::List { item: &Rule::Text(is_permission), min: 0, unique: false }),
         ("entry", ANY_TEXT),
     ],
@@ -196,6 +198,11 @@ pub(super) fn is_permission(permission: &str) -> bool {
         .is_some_and(|(scope, target)| matches!(scope, "net.outbound" | "fs.read" | "fs.write" | "capability") && !target.is_empty() && !target.contains('\n'))
 }
 
+/// 节点角色名 `^[a-z][a-z0-9-]*$`，不超过 64 个字符（RFC-0002「节点角色」第 3 条）；只有 ASCII，字节数就是字符数。
+pub(super) fn is_node_role(role: &str) -> bool {
+    role.len() <= super::NODE_ROLE_MAX_LENGTH && word(role, lower, lower_digit_hyphen)
+}
+
 /// 绑定名 `^[a-z][a-z0-9-]*$`。
 fn is_binding_name(name: &str) -> bool {
     word(name, lower, lower_digit_hyphen)
@@ -280,5 +287,11 @@ mod tests {
         }
         assert!(!is_version_range("^^1") && !is_version_range("^01"));
         assert!(is_health_name("orders.core.store") && !is_health_name("Bad") && !is_health_name(""));
+        for role in ["http", "worker", "reporting-2", "a", "a-", &"a".repeat(64)] {
+            assert!(is_node_role(role), "{role}");
+        }
+        for role in ["", "Worker", "2nd", "-a", "back_office", "a b", "http\n", "é", &"a".repeat(65)] {
+            assert!(!is_node_role(role), "{role:?}");
+        }
     }
 }

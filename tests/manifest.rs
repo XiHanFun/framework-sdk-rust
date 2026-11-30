@@ -10,7 +10,7 @@ use serde_json::value::RawValue;
 use xihan_framework::manifest::{
     self, Binding, CapabilityDeclaration, CapabilityRequirement, ERROR_CODE_INVALID_MANIFEST, Isolation, Kind, MESSAGE_DUPLICATE_BINDINGS,
     MESSAGE_DUPLICATE_PROVIDES, MESSAGE_DUPLICATE_REQUIRES, MESSAGE_EMPTY, MESSAGE_FILE_MISSING, MESSAGE_INVALID, MESSAGE_INVALID_JSON,
-    MESSAGE_ISOLATION_NOT_ALLOWED, MESSAGE_ISOLATION_REQUIRED, Manifest, Role,
+    MESSAGE_ISOLATION_NOT_ALLOWED, MESSAGE_ISOLATION_REQUIRED, MESSAGE_NODE_ROLES_NOT_ALLOWED, Manifest, NODE_ROLE_MAX_LENGTH, Role,
 };
 use xihan_framework::primitives::{self, ERROR_CODE_INVALID_ARGUMENT, FrameworkError, PipelineStage, Stability};
 
@@ -230,6 +230,7 @@ fn read_rejects_invalid_manifests() {
         (minimal(r#","provides":[{"id":"a.b","version":"1"},{"id":"a.b","version":"2"}]"#), MESSAGE_DUPLICATE_PROVIDES),
         (minimal(r#","requires":[{"id":"a.b","version":"1"},{"id":"a.b","version":"^1"}]"#), MESSAGE_DUPLICATE_REQUIRES),
         (minimal(r#","bindings":[{"name":"db","type":"queue"},{"name":"db","type":"blob"}]"#), MESSAGE_DUPLICATE_BINDINGS),
+        (format!(r#"{{{base},"kind":"plugin","isolation":"out-of-process","nodeRoles":["worker"]}}"#), MESSAGE_NODE_ROLES_NOT_ALLOWED),
     ] {
         assert_error(&manifest::read(&data).expect_err(&data), key, &[("id", "xihan.a.b")], &data);
     }
@@ -344,6 +345,49 @@ fn write_validates_programmatic_manifests() {
     assert_eq!(error.message(), "Manifest 'xihan.a.b' is not a plugin and must not declare 'isolation' or 'permissions'.");
 }
 
+/// 节点角色（RFC-0002「节点角色」，ADR-0370）：写了就至少一项、合文法、不重复；写出排在 activation 之后，空时不写；插件不得声明。
+#[test]
+fn node_roles_are_read_written_and_validated() {
+    let m = manifest::read(minimal(r#","nodeRoles":["worker","reporting-2"]"#)).unwrap();
+    assert_eq!(m.node_roles, ["worker", "reporting-2"]);
+    let written = manifest::write(&m).unwrap();
+    assert!(
+        written
+            .ends_with("\"activation\": [\n    \"onStartup\"\n  ],\n  \"nodeRoles\": [\n    \"worker\",\n    \"reporting-2\"\n  ],\n  \"permissions\": []\n}"),
+        "{written}"
+    );
+    assert_eq!(manifest::read(&written).unwrap(), m, "round trip");
+    let unrestricted = manifest::read(minimal("")).unwrap();
+    assert!(unrestricted.node_roles.is_empty() && !manifest::write(&unrestricted).unwrap().contains("nodeRoles"));
+
+    // 程序里设的节点角色按读取的同一套 Schema 核对，空即不限
+    let mut m = Manifest::new("xihan.a.b", "1.0.0", 1, Stability::Stable, Kind::Capability);
+    for (roles, path) in [(vec!["Worker"], "$.nodeRoles[0]"), (vec!["http", "worker", "http"], "$.nodeRoles[2]")] {
+        m.node_roles = roles.into_iter().map(str::to_owned).collect();
+        let error = manifest::write(&m).unwrap_err();
+        assert_eq!((error.code(), error.message()), (ERROR_CODE_INVALID_ARGUMENT, format!("The manifest 'xihan.a.b' is not valid at '{path}'.").as_str()));
+    }
+    m.node_roles = vec!["a".repeat(NODE_ROLE_MAX_LENGTH)];
+    assert!(manifest::write(&m).is_ok());
+    m.node_roles.clear();
+    assert!(manifest::write(&m).is_ok(), "empty is unrestricted");
+
+    // 插件在哪个节点上加载由插件宿主决定：跨字段约束的最后一步
+    let mut plugin = Manifest::new("xihan.a.b", "1.0.0", 1, Stability::Stable, Kind::Plugin);
+    plugin.isolation = Some(Isolation::OutOfProcess);
+    plugin.node_roles = vec!["worker".to_owned()];
+    let error = manifest::write(&plugin).unwrap_err();
+    assert_eq!((error.code(), error.message_key()), (ERROR_CODE_INVALID_ARGUMENT, Some(MESSAGE_NODE_ROLES_NOT_ALLOWED)));
+    assert_eq!(error.message(), "Plugin manifest 'xihan.a.b' must not declare 'nodeRoles'.");
+
+    // 嵌在别的配置里按 serde 读：同样不收空数组，没写是不限
+    let embedded = |extra: &str| serde_json::from_str::<Manifest>(&minimal(extra));
+    assert!(embedded(r#","nodeRoles":[]"#).is_err() && embedded(r#","nodeRoles":null"#).is_err());
+    assert!(embedded("").unwrap().node_roles.is_empty());
+    assert_eq!(embedded(r#","nodeRoles":["worker"]"#).unwrap().node_roles, ["worker"]);
+    assert!(manifest::is_node_role("reporting-2") && !manifest::is_node_role("back_office"));
+}
+
 /// 读取按 Schema 逐字执行（RFC-0002 解析规则 2）：可选成员写成 null 不合法，contributes.operations 按操作 ID 文法。
 #[test]
 fn reading_follows_the_schema_verbatim() {
@@ -355,6 +399,8 @@ fn reading_follows_the_schema_verbatim() {
         (r#""contributes":null"#, "$.contributes"),
         (r#""entry":null"#, "$.entry"),
         (r#""activation":null"#, "$.activation"),
+        (r#""nodeRoles":null"#, "$.nodeRoles"),
+        (r#""nodeRoles":["http",null]"#, "$.nodeRoles[1]"),
         (r#""requires":[{"id":"a.b","version":"1","optional":null}]"#, "$.requires[0].optional"),
         (r#""bindings":[{"name":"db","type":"queue","required":null}]"#, "$.bindings[0].required"),
         (r#""contributes":{"config":null}"#, "$.contributes.config"),
