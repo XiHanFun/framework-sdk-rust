@@ -119,7 +119,7 @@ framework-sdk-rust 是 [XiHan Spec](https://github.com/XiHanFun/framework-spec) 
 
 - README 只放概览、安装、一个最小示例与链接；README.md（英文）与 README_cn.md（中文）同构，两份同步。
 - 详细文档在 XiHan.Framework 仓库的 `docs/sdks/rust.md`（站点 <https://framework.docs.xihanfun.com/sdks/rust>）。本地克隆在 `../XiHan.Framework`，是另一个仓库，单独提交；构建用 `pnpm --dir docs build`（在那个仓库根执行），VitePress 对站内死链会构建失败。
-- 文档正文不写版本号：包版本、依赖版本、规范提交哈希、测试数量都指向真源（`Cargo.toml`、`spec/` 子模块）；安装命令不写具体版本号，只有预发布版时写 `@<版本>` 占位并指向 Releases，首个正式版发布后去掉占位。
+- 文档正文不写版本号：包版本、依赖版本、规范提交哈希、测试数量都指向真源（`Cargo.toml`、`spec/` 子模块）；安装命令不写版本号（首个正式版 `v1.0.0` 已发布，不写版本就装到最新正式版）。
 - 改公开 API 或行为时同步 crate 文档、README（涉及最小示例时）与文档页的对应章节；破坏性改动写进文档页的「破坏性改动与迁移」。
 
 ## 发布

@@ -2,7 +2,7 @@
 
 本页记录 crate `xihan-framework` 各版本中使用者可感知的变更，每条标注 **新增 / 修复 / 优化 / 调整 / 移除** 类别；仓库自身的 CI、测试与构建脚本不列入。版本号见 `Cargo.toml`，详细说明见文档站 [Rust SDK](https://framework.docs.xihanfun.com/sdks/rust) 的「破坏性改动与迁移」。
 
-## 未发布
+## v1.0.0（2026-12-01）
 
 ### 升级须知
 
@@ -19,6 +19,7 @@
 
 ### 变更
 
+- **调整** 首个正式版，钉规范 `v1.0.0`，成熟度由 Experimental 改为 Stable（RFC-0024）
 - **新增** 清单的可选成员 `nodeRoles`（`Manifest.node_roles`）与 `manifest::is_node_role`、`NODE_ROLE_MAX_LENGTH`：按规范读取、校验与写出，插件清单声明它时以 `primitives.manifest.node_roles_not_allowed` 拒绝（ADR-0370）
 - **新增** `plugin::Binding.properties`：`Configure` 下发的绑定属性交给配置钩子（ADR-0285）
 - **新增** `plugin::Envelope.data_schema` 与 `with_data_schema`：发布与投递原样带上 CloudEvents `dataschema`（ADR-0305）
@@ -35,7 +36,6 @@
 - **调整** 清单 `activation` 里 `onEvent:` 的模式可以带下划线（ADR-0276）
 - **调整** docs.rs 上标出 `plugin` 模块要打开 feature `plugin`；包的 `homepage` 改成文档站
 - **调整** `examples/echo` 的 `events.list` 回显处理器拿到的信封（`envelopes`），黑盒运行器的用例 `event-envelope` 通过（ADR-0327）
-- **调整** 规范指针升到规范 `v1.0.0`
 
 ## v0.2.0-rc.1（2026-11-21）
 
