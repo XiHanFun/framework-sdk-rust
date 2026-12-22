@@ -9,17 +9,17 @@ description: 运行或排查 Rust SDK 的门禁、向量覆盖测试、黑盒运
 
 ## 全部门禁
 
-在仓库根按 CI 的顺序执行：
+在仓库根执行，先跑受影响目标的测试，结果出来并通过后再跑后面的门禁：
 
 ```bash
 git submodule update --init
+cargo test --test <名>                              # 受影响的目标，一次一个
+cargo test --features plugin --test plugin          # 动了插件时
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo clippy --all-targets --features plugin -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features plugin
-cargo test
-cargo test --features plugin
 cargo +1.85 test --no-run
 cargo +1.85 test --no-run --features plugin
 cargo run --locked --manifest-path tools/protogen/Cargo.toml
@@ -28,8 +28,8 @@ git status --porcelain -- src/plugin/generated
 
 - 最后一行应当没有输出：生成物与提交的一致。
 - `cargo +1.85` 要 rustup 装有 1.85 工具链；CI 的 `msrv` 作业编译库、全部测试与示例（`--no-run`），不运行，也不检出规范 submodule：测试在运行时才读 `spec/`。
-- 两种 feature 组合（默认与 `--features plugin`）都要过；`cargo test --features plugin` 含黑盒运行器，要 Go。
-- 先跑受影响的测试（`cargo test --test <名字>`、`cargo test --features plugin --test plugin`），再跑全部。
+- 两种 feature 组合（默认与 `--features plugin`）都要过：受影响的目标两种组合各跑一次；`--features plugin --test plugin_conformance` 含黑盒运行器，要 Go。
+- 只跑受影响的目标，跑完一个再跑下一个；绝对禁止全量单测（不带目标的 `cargo test`），全部测试只由 CI 跑（见 `AGENTS.md`「分开跑，禁止全量」）。
 
 ## 向量覆盖
 
@@ -37,7 +37,7 @@ git status --porcelain -- src/plugin/generated
 
 ## 文档测试
 
-两份 README 的 Rust 示例由 `src/lib.rs` 的 `ReadmeDoctests` / `ReadmeCnDoctests` 作为文档测试运行，`cargo test` 与 `cargo test --features plugin` 都会编译它们。改 README 后两种组合都跑；删掉的示例要确认 `examples/`、模块文档或测试仍覆盖到它。
+两份 README 的 Rust 示例由 `src/lib.rs` 的 `ReadmeDoctests` / `ReadmeCnDoctests` 作为文档测试运行，`cargo test --doc` 与 `cargo test --doc --features plugin` 都会编译它们。改 README 后两种组合都跑；删掉的示例要确认 `examples/`、模块文档或测试仍覆盖到它。
 
 ## 打包
 

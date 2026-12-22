@@ -70,12 +70,12 @@ framework-sdk-rust 是 [XiHan Spec](https://github.com/XiHanFun/framework-spec) 
 | 格式 | `cargo fmt --check` |
 | 静态检查 | `cargo clippy --all-targets -- -D warnings`，`cargo clippy --all-targets --features plugin -- -D warnings` |
 | 文档 | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`，同上加 `--features plugin` |
-| 测试 | `cargo test`，`cargo test --features plugin`（后者含黑盒运行器，要 Go） |
+| 测试（一次一个目标，不跑不带目标的 `cargo test`） | `cargo test --test <名>`，如 `--test manifest`；插件的加 `--features plugin`（`--test plugin`、`--test plugin_conformance`，后者含黑盒运行器，要 Go）；模块内的单元测试 `cargo test --lib <模块>::`；README 的示例 `cargo test --doc` |
 | 最低 Rust 版本 | `cargo +1.85 test --no-run`，同上加 `--features plugin`（编译库、测试与示例，不运行；要 rustup 装有 1.85） |
 | 黑盒运行器 | `cd spec/conformance && go run ./cmd/xihan-conformance plugin --dir <插件目录> --exclude <会崩溃的操作 ID> --sample '<操作 ID>=<请求 JSON>'` |
 | 发版核对 | `bash scripts/release-check.sh vX.Y.Z main`（打标签之前跑，联网取 `origin/main` 与规范的远端标签） |
 
-全部门禁按 `.github/workflows/ci.yml` 的顺序见 `.agents/skills/testing-release/SKILL.md`。
+全部门禁见 `.agents/skills/testing-release/SKILL.md`：受影响目标的测试通过后再跑，全部测试只由 CI 跑。
 
 ## 规范与一致性
 
@@ -108,6 +108,18 @@ framework-sdk-rust 是 [XiHan Spec](https://github.com/XiHanFun/framework-spec) 
 - `src/plugin/generated/` 是生成代码，不手改。
 
 ## 测试
+
+### 分开跑，禁止全量
+
+本机跑测试必须分开，一次只跑一个测试目标，跑完一个再跑下一个；绝对禁止全量单测，它会占满开发机。
+
+- 用 `cargo test --test <名>`、`cargo test --lib <模块>::` 或 `cargo test --doc`，只跑几个用例在后面加用例名；不跑不带目标的 `cargo test`（含 `--features plugin`），也不在一条命令里写几个 `--test`。
+- 不用别的写法凑出全量：不写循环把所有测试目标依次跑完，不同时开几个测试命令。
+- 只跑改动影响到的目标：先跑被改模块的 `tests/<模块>.rs` 与它的单元测试，动了 `primitives`、`grammar.rs` 或公开面再逐个跑依赖它的；动了向量、规范指针跑 `conformance_vectors`，动了插件跑 `plugin` 与 `plugin_conformance`。没跑的如实写明。
+- 先测试，后门禁：等受影响的测试跑完、结果出来并通过，再跑 `cargo fmt`、`clippy`、`cargo doc` 与 1.85 的 `--no-run` 编译；测试运行时不同时跑它们，测试红了先修。
+- 中途停掉测试后，确认它起的子进程也退出了。全部测试都过一遍只由 CI 做。
+
+### 写法
 
 - 改哪个模块，就在 `tests/<模块>.rs` 或模块内的 `#[cfg(test)]` 补测试；优先验证公开可观察行为、错误码与消息键、取消与截止时间、核对顺序和边界容量。
 - 向量回放：新回放的向量加进 `tests/conformance_vectors.rs` 的 `REPLAYED`，不再回放时删掉；`plugin/` 下的向量在打开 feature `plugin` 时回放。
@@ -143,11 +155,12 @@ framework-sdk-rust 是 [XiHan Spec](https://github.com/XiHanFun/framework-spec) 
 - 提交信息只写一行标题，不写正文。说明一句话讲这次改动的结果，不超过 40 个字（汉字、字母、数字、标点各算一个，末尾的 `（ADR-NNNN）` 不计）；不再用「：」「；」往下展开，不罗列文件、成员、取值与改前改后，不写测试数量与门禁结果，这些细节写进 文档页、ADR 或 PR 描述。细则见 `commit-msg` 技能。
 - 每项能力或独立修复单独提交；实现、测试与 README 属于同一闭环时放在同一提交，文档页在 XiHan.Framework 另行提交。
 - 保留用户已有和无关改动，只暂存自己的文件；不 reset、checkout 或清理它们。
-- 提交前检查 `git diff --check` 与相关门禁。
+- 提交前检查 `git diff --check` 与受影响目标的测试（逐个跑，不跑全量），通过后再跑相关门禁。
 - 不推送、不发布、不打标签，除非用户明确要求。
 
 ## 禁止事项
 
+- 不在本机跑全量单测。
 - 不用 unsafe，不降低 `Cargo.toml` 的 lints，不去掉 CI 的 `-D warnings`。
 - 不手改 `src/plugin/generated/` 代替重新生成。
 - 不把向量文件复制进本仓库，不在本仓库发明规范没写的行为或改公开契约。

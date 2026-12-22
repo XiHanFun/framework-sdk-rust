@@ -51,5 +51,5 @@ go run ./cmd/xihan-conformance plugin --dir <插件目录> --config '{"greeting"
 ## 完成条件
 
 1. 行为按上面的规范章节，`plugin/` 向量都回放，`tests/plugin.rs` 覆盖了改动的核对顺序与状态映射。
-2. `cargo test --features plugin` 在本机通过，含黑盒运行器的全部用例；涉及端点或信号时说明 Windows 与 Unix 两边是否都验证过（本机只能跑一边时如实写明，交给 CI 的矩阵）。
+2. `cargo test --features plugin --test plugin` 与 `cargo test --features plugin --test plugin_conformance` 先后在本机通过，后者含黑盒运行器的全部用例；涉及端点或信号时说明 Windows 与 Unix 两边是否都验证过（本机只能跑一边时如实写明，交给 CI 的矩阵）。
 3. 协议代码与 `spec/plugin/plugin.proto` 一致；文档页的「写一个插件」已同步。

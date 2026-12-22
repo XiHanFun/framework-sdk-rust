@@ -41,7 +41,7 @@ git -C spec log -1 --oneline
 ## 完成条件
 
 1. 行为与规范和 .NET 一致；认领的档要求的向量都回放（`tests/conformance_vectors.rs` 通过），新回放的向量已加进 `REPLAYED`。
-2. 全部门禁通过（`testing-release` 技能），两种 feature 组合都过。
+2. 受影响的测试目标逐个跑过并通过，两种 feature 组合都过（绝对禁止全量单测，见 `AGENTS.md`「分开跑，禁止全量」）；之后全部门禁通过（`testing-release` 技能）。
 3. 公开项有中文文档注释，会 panic 的写明条件；README 的最小示例仍能编译。
 4. 改了公开 API 或行为时，XiHan.Framework 的 `docs/sdks/rust.md` 对应章节与「破坏性改动与迁移」已同步（另一个仓库，单独提交）。
 5. 一项能力一个提交：`<type>(<scope>): <中文说明>`，scope 用模块名。
