@@ -2,7 +2,7 @@
 
 <h1>XiHan Framework SDK for Rust</h1>
 
-<h3>与 .NET 宿主相同的原语、清单与管道，由同一套一致性向量验证</h3>
+<h3>用 Rust 开发进程外插件，接入 .NET 宿主运行</h3>
 
 <p>
   <a href="https://github.com/XiHanFun/framework-sdk-rust/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/XiHanFun/framework-sdk-rust/ci.yml?branch=main&style=flat-square&label=CI" /></a>
@@ -22,7 +22,7 @@
 
 </div>
 
-XiHan Framework SDK for Rust 是 [XiHan Spec](https://github.com/XiHanFun/framework-spec) 的 Rust 实现，提供原语层、清单、调用上下文、管道与操作契约，以及进程外插件运行时（cargo feature `plugin`），语义与线上编码按规范的 RFC；.NET 参考实现是 [XiHan.Framework](https://github.com/XiHanFun/XiHan.Framework)。规范以 submodule 放在 `spec/`，一致性由规范仓库的向量验证。
+XiHan 框架的 Rust SDK，按 [XiHan Spec](https://github.com/XiHanFun/framework-spec) 实现。包含基础构件、清单、调用上下文、11 段执行管道、操作契约和插件运行时，单个 crate，插件运行时（cargo feature `plugin`）基于 tonic，不开插件特性时不依赖异步运行时。语义与线上编码按规范的 RFC，.NET 参考实现是 [XiHan.Framework](https://github.com/XiHanFun/XiHan.Framework)。与 .NET 版共用同一套符合性向量，保证行为一致；规范以 submodule 放在 `spec/`，由规范仓库的向量验证。
 
 ## 模块
 

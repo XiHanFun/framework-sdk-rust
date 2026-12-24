@@ -2,7 +2,7 @@
 
 <h1>XiHan Framework SDK for Rust</h1>
 
-<h3>The same primitives, manifests and pipeline as the .NET host, verified by shared conformance vectors</h3>
+<h3>Write out-of-process plugins in Rust and plug them into a .NET host</h3>
 
 <p>
   <a href="https://github.com/XiHanFun/framework-sdk-rust/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/XiHanFun/framework-sdk-rust/ci.yml?branch=main&style=flat-square&label=CI" /></a>
@@ -22,7 +22,7 @@
 
 </div>
 
-XiHan Framework SDK for Rust is the Rust implementation of [XiHan Spec](https://github.com/XiHanFun/framework-spec), providing the primitives layer, manifests, the invocation context, the pipeline and operation contracts, plus the out-of-process plugin runtime (cargo feature `plugin`), with semantics and wire encoding defined by the spec's RFCs; the .NET reference implementation is [XiHan.Framework](https://github.com/XiHanFun/XiHan.Framework). The spec sits in `spec/` as a submodule, and conformance is verified by the spec repository's vectors.
+The Rust SDK for XiHan Framework, implementing [XiHan Spec](https://github.com/XiHanFun/framework-spec). It includes primitives, manifests, the invocation context, the 11-stage pipeline, operation contracts and the plugin runtime on tonic (cargo feature `plugin`), in a single crate with no async runtime unless that feature is enabled. Semantics and wire encoding follow the spec's RFCs; the .NET reference implementation is [XiHan.Framework](https://github.com/XiHanFun/XiHan.Framework). It shares the .NET implementation's conformance vectors; the spec sits in `spec/` as a submodule, and conformance is verified by the spec repository's vectors.
 
 ## Modules
 

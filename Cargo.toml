@@ -4,7 +4,7 @@ version = "1.0.0"
 edition = "2024"
 # edition 2024 需要 1.85；clippy 的 incompatible_msrv 按这里核对标准库 API，依赖也按它解析到兼容的版本
 rust-version = "1.85"
-description = "XiHan Framework SDK for Rust: primitives, manifest, invocation context, pipeline, operations and the out-of-process plugin runtime."
+description = "The Rust SDK for XiHan Framework: write out-of-process plugins in Rust and plug them into a .NET host. Includes primitives, manifests, invocation context, the 11-stage pipeline, operation contracts and the plugin runtime on tonic. A single crate, no async runtime without the plugin feature. Shares the .NET implementation's conformance vectors."
 license = "MIT"
 repository = "https://github.com/XiHanFun/framework-sdk-rust"
 homepage = "https://framework.docs.xihanfun.com"
