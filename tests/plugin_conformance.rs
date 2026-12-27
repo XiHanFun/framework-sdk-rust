@@ -1,15 +1,15 @@
-//! 进程外插件的黑盒一致性（RFC-0017「一致性」、`spec/conformance/README.md`）：构建示例 echo，把它与清单放进临时目录，
-//! 用规范子模块里的运行器 `xihan-conformance plugin` 跑全部用例，断言每个用例都通过、没有跳过。
+//! 进程外插件的黑盒一致性（RFC-0017「一致性」）：构建示例 echo，把它与清单放进临时目录，
+//! 用 `xihan plugin verify` 跑全部用例，断言每个用例都通过、没有跳过。
 //!
-//! 运行器从 `spec/conformance` 以 `go run` 运行，版本就是锁定的规范；本机没有 Go 时测试失败，只有设了
-//! `XIHAN_CONFORMANCE_REQUIRED=0` 才打印原因并提前返回（Rust 测试没有运行期的跳过，这样返回会记为通过）。
+//! 命令是 NuGet 上的 .NET 工具，版本钉在 `.config/dotnet-tools.json`，先执行一次 `dotnet tool restore`；本机没有 .NET 时测试失败，
+//! 只有设了 `XIHAN_CONFORMANCE_REQUIRED=0` 才打印原因并提前返回（Rust 测试没有运行期的跳过，这样返回会记为通过）。
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
 
-/// 运行器的全部用例（`spec/conformance/README.md` 的用例表）。
+/// 黑盒核对的全部用例（`spec/conformance/README.md`）。
 const CASES: [&str; 15] = [
     "handshake",
     "refusal",
@@ -28,7 +28,7 @@ const CASES: [&str; 15] = [
     "stdin",
 ];
 
-/// 运行器 `--json` 输出的一项。
+/// `--json` 输出的一项。
 #[derive(Debug, Deserialize)]
 struct Outcome {
     case: String,
@@ -41,24 +41,24 @@ struct Outcome {
 #[test]
 fn echo_passes_the_black_box_runner() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let conformance = root.join("spec").join("conformance");
-    assert!(conformance.join("go.mod").is_file(), "{} is missing; run `git submodule update --init`", conformance.display());
-    match Command::new("go").arg("version").output() {
+    match Command::new("dotnet").arg("--version").output() {
         Ok(output) if output.status.success() => {}
-        // 缺 Go 默认失败，否则门禁会静默变绿；确实要跳过时显式设 XIHAN_CONFORMANCE_REQUIRED=0
+        // 缺 .NET 默认失败，否则门禁会静默变绿；确实要跳过时显式设 XIHAN_CONFORMANCE_REQUIRED=0
         _ if std::env::var("XIHAN_CONFORMANCE_REQUIRED").as_deref() == Ok("0") => {
-            eprintln!("skipped because XIHAN_CONFORMANCE_REQUIRED=0: Go is not on PATH; the black-box runner of the spec needs it (https://go.dev/dl/)");
+            eprintln!("skipped because XIHAN_CONFORMANCE_REQUIRED=0: dotnet is not on PATH; `xihan plugin verify` is a .NET tool");
             return;
         }
         _ => panic!(
-            "Go is not on PATH; the black-box runner of the spec needs it: install Go (https://go.dev/dl/) or set XIHAN_CONFORMANCE_REQUIRED=0 to skip this test"
+            "dotnet is not on PATH; `xihan plugin verify` is a .NET tool: install the .NET SDK and run `dotnet tool restore`, or set XIHAN_CONFORMANCE_REQUIRED=0 to skip this test"
         ),
     }
 
     let directory = plugin_directory(&build_echo(root));
-    let output = Command::new("go")
-        .current_dir(&conformance)
-        .args(["run", "./cmd/xihan-conformance", "plugin", "--dir"])
+    let output = Command::new("dotnet")
+        .current_dir(root)
+        // 第一次运行 dotnet 会在 stdout 上打欢迎语，混进 JSON
+        .env("DOTNET_NOLOGO", "1")
+        .args(["tool", "run", "xihan", "plugin", "verify", "--dir"])
         .arg(&directory)
         .args([
             "--json",
@@ -73,12 +73,12 @@ fn echo_passes_the_black_box_runner() {
             "events.list",
         ])
         .output()
-        .expect("the black-box runner could not be started");
+        .expect("dotnet could not be started");
     let _ = std::fs::remove_dir_all(&directory);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let outcomes: Vec<Outcome> = serde_json::from_str(&stdout).unwrap_or_else(|error| {
         panic!(
-            "the runner did not print JSON ({error}); exit {:?}\nstdout:\n{stdout}\nstderr:\n{}",
+            "the command did not print JSON ({error}); exit {:?}\nstdout:\n{stdout}\nstderr:\n{}",
             output.status.code(),
             String::from_utf8_lossy(&output.stderr)
         )
@@ -90,7 +90,7 @@ fn echo_passes_the_black_box_runner() {
     for outcome in &outcomes {
         assert!(outcome.passed && !outcome.skipped, "{outcome:?}");
     }
-    assert!(output.status.success(), "the runner exited with {:?}", output.status.code());
+    assert!(output.status.success(), "the command exited with {:?}", output.status.code());
 }
 
 /// 构建示例 echo，返回可执行文件的路径（取自 cargo 的构建消息，不猜目标目录的布局）；已经是最新的时 cargo 什么都不做。

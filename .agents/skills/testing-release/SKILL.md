@@ -1,6 +1,6 @@
 ---
 name: xihan-sdk-rust-testing-release
-description: 运行或排查 Rust SDK 的门禁、向量覆盖测试、黑盒运行器、文档测试与打包验证时使用，适用于提交前验证、CI 失败复现和升规范指针后的核对；不负责实现功能，版本与发布见 version-release。
+description: 运行或排查 Rust SDK 的门禁、向量覆盖测试、黑盒核对、文档测试与打包验证时使用，适用于提交前验证、CI 失败复现和升规范指针后的核对；不负责实现功能，版本与发布见 version-release。
 ---
 
 # Rust SDK 测试与门禁
@@ -28,7 +28,7 @@ git status --porcelain -- src/plugin/generated
 
 - 最后一行应当没有输出：生成物与提交的一致。
 - `cargo +1.85` 要 rustup 装有 1.85 工具链；CI 的 `msrv` 作业编译库、全部测试与示例（`--no-run`），不运行，也不检出规范 submodule：测试在运行时才读 `spec/`。
-- 两种 feature 组合（默认与 `--features plugin`）都要过：受影响的目标两种组合各跑一次；`--features plugin --test plugin_conformance` 含黑盒运行器，要 Go。
+- 两种 feature 组合（默认与 `--features plugin`）都要过：受影响的目标两种组合各跑一次；`--features plugin --test plugin_conformance` 是黑盒核对，要 .NET。
 - 只跑受影响的目标，跑完一个再跑下一个；绝对禁止全量单测（不带目标的 `cargo test`），全部测试只由 CI 跑（见 `AGENTS.md`「分开跑，禁止全量」）。
 
 ## 向量覆盖
@@ -43,8 +43,8 @@ git status --porcelain -- src/plugin/generated
 
 CI 的 `test` 作业在 ubuntu 上跑 `cargo publish --dry-run`：打包并构建包里的内容，不上传（版本已经发布过时只给警告）；本地复现要工作区干净，或加 `--allow-dirty`。它不看包里多了什么：发布前仍用 `cargo package --list` 核对包内容：不含 `spec/`、`tests/`、`tools/`、`scripts/`、Agent 的指令与技能（`AGENTS.md`、`CLAUDE.md`、`.agents/`、`.claude/`）和仓库配置文件（`Cargo.toml` 的 `exclude`）。发布见 `version-release` 技能。
 
-## 本机没有 Go 时
+## 本机没有 .NET 时
 
-黑盒运行器测试会失败。装 Go（版本见 `spec/conformance/go.mod`）后再跑；只在明确需要跳过时设 `XIHAN_CONFORMANCE_REQUIRED=0`，并在结果里说明没有跑运行器。
+黑盒核对测试会失败。装 .NET SDK 10.0 以上并 `dotnet tool restore` 后再跑；只在明确需要跳过时设 `XIHAN_CONFORMANCE_REQUIRED=0`，并在结果里说明没有跑黑盒核对。
 
 失败时保留输出作为证据，不删测试、不放宽门禁、不改 CI 制造通过。

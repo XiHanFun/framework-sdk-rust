@@ -14,7 +14,7 @@ framework-sdk-rust 是 [XiHan Spec](https://github.com/XiHanFun/framework-spec) 
 | serde（`derive`）、serde_json（`raw_value`）、serde_path_to_error、getrandom | 以 `Cargo.toml` 为准 | 线上编码、XGI 载荷与清单读写、载荷错误的 JSON 路径、追踪 ID 与端点名的随机数 |
 | tonic、tonic-prost、prost、tokio、tokio-stream、hyper-util | 只在 feature `plugin`；依赖按 `rust-version` 解析到兼容的版本（见 `Cargo.toml` 的注释） | 插件运行时的 gRPC 服务端、回调客户端与异步运行时 |
 | protox、tonic-prost-build、prost-build | 版本钉死在 `tools/protogen/Cargo.toml`，它的锁文件提交 | 从 `spec/plugin/plugin.proto` 生成协议代码，不需要 protoc |
-| Go | `spec/conformance/go.mod` 里的版本 | 黑盒运行器 `xihan-conformance`（`tests/plugin_conformance.rs` 用 `go run` 运行） |
+| .NET SDK | 10.0 以上 | 运行黑盒核对的命令 `xihan plugin verify`（NuGet 上的 .NET 工具 `XiHan.Framework.Cli`，版本钉在 `.config/dotnet-tools.json`） |
 | rustfmt、clippy | `rustfmt.toml`（行宽 160）；clippy 以 `-D warnings` 运行 | 格式与静态检查 |
 | GitHub Actions | `.github/workflows/ci.yml` | ubuntu 与 windows 矩阵的门禁、最低 Rust 版本、协议生成代码核对 |
 
@@ -22,7 +22,7 @@ framework-sdk-rust 是 [XiHan Spec](https://github.com/XiHanFun/framework-spec) 
 
 1. 按任务读取对应技能：
    - 原语、清单、调用上下文、管道与操作契约的设计、实现与对齐读 `.agents/skills/sdk-development/SKILL.md`；
-   - 进程外插件运行时（feature `plugin`）、协议代码生成与黑盒运行器读 `.agents/skills/plugin-runtime/SKILL.md`；
+   - 进程外插件运行时（feature `plugin`）、协议代码生成与黑盒核对读 `.agents/skills/plugin-runtime/SKILL.md`；
    - 门禁、向量覆盖测试与打包读 `.agents/skills/testing-release/SKILL.md`；版本与发布读 `.agents/skills/version-release/SKILL.md`；
    - 整理破坏性改动读 `.agents/skills/changelog-collect/SKILL.md`；提交信息读 `.agents/skills/commit-msg/SKILL.md`；PR 读 `.agents/skills/create-pr/SKILL.md`；Issue 读 `.agents/skills/issue-reply/SKILL.md`；测试审查读 `.agents/skills/test-review/SKILL.md`。
 2. 同时涉及多个职责时加载对应多个技能，不读取无关资料。
@@ -44,7 +44,8 @@ framework-sdk-rust 是 [XiHan Spec](https://github.com/XiHanFun/framework-spec) 
 ├─ .github/workflows/ci.yml            # 门禁
 ├─ .github/workflows/release.yml       # 发布：推送 v* 标签触发，核对后发布到 crates.io
 ├─ scripts/release-check.sh            # 发版核对：打标签之前与 release.yml 的 guard 都跑它
-├─ spec/                               # 规范（XiHanFun/framework-spec 的 submodule）：RFC、术语表、清单 Schema、插件协议、一致性向量与运行器
+├─ spec/                               # 规范（XiHanFun/framework-spec 的 submodule）：RFC、术语表、清单 Schema、插件协议与一致性向量
+├─ .config/dotnet-tools.json          # 黑盒核对用的 .NET 工具与版本
 ├─ src/
 │  ├─ lib.rs                           # crate 入口、BoxFuture、两份 README 的文档测试
 │  ├─ grammar.rs                       # 文法判定共用的字节类、组合与空白字符表；各领域的文法在各自的模块里
@@ -54,7 +55,7 @@ framework-sdk-rust 是 [XiHan Spec](https://github.com/XiHanFun/framework-spec) 
 │  ├─ pipeline/                        # 十一阶段管道与排序（RFC-0004）
 │  ├─ operation/                       # 操作契约、登记表、调用器与内置步骤（RFC-0011）
 │  └─ plugin/                          # 进程外插件运行时（feature plugin，RFC-0017）；generated/ 是协议生成代码，localization/ 是 10 种区域的文案
-├─ examples/echo/                      # 示例插件，也是黑盒运行器的测试对象
+├─ examples/echo/                      # 示例插件，也是黑盒核对的测试对象
 ├─ tests/                              # 集成测试：各模块的向量回放、conformance_vectors.rs、plugin_conformance.rs；common/ 是共用的向量读取与执行器
 └─ tools/protogen/                     # 协议代码生成器（独立工作区，不进 crate 包）
 ```
@@ -70,9 +71,9 @@ framework-sdk-rust 是 [XiHan Spec](https://github.com/XiHanFun/framework-spec) 
 | 格式 | `cargo fmt --check` |
 | 静态检查 | `cargo clippy --all-targets -- -D warnings`，`cargo clippy --all-targets --features plugin -- -D warnings` |
 | 文档 | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`，同上加 `--features plugin` |
-| 测试（一次一个目标，不跑不带目标的 `cargo test`） | `cargo test --test <名>`，如 `--test manifest`；插件的加 `--features plugin`（`--test plugin`、`--test plugin_conformance`，后者含黑盒运行器，要 Go）；模块内的单元测试 `cargo test --lib <模块>::`；README 的示例 `cargo test --doc` |
+| 测试（一次一个目标，不跑不带目标的 `cargo test`） | `cargo test --test <名>`，如 `--test manifest`；插件的加 `--features plugin`（`--test plugin`、`--test plugin_conformance`，后者是黑盒核对，要 .NET）；模块内的单元测试 `cargo test --lib <模块>::`；README 的示例 `cargo test --doc` |
 | 最低 Rust 版本 | `cargo +1.85 test --no-run`，同上加 `--features plugin`（编译库、测试与示例，不运行；要 rustup 装有 1.85） |
-| 黑盒运行器 | `cd spec/conformance && go run ./cmd/xihan-conformance plugin --dir <插件目录> --exclude <会崩溃的操作 ID> --sample '<操作 ID>=<请求 JSON>'` |
+| 黑盒核对 | 先 `dotnet tool restore`，再 `dotnet tool run xihan plugin verify --dir <插件目录> --exclude <会崩溃的操作 ID> --sample '<操作 ID>=<请求 JSON>'`；选项见 [xihan 命令](https://framework.docs.xihanfun.com/packages/cli) |
 | 发版核对 | `bash scripts/release-check.sh vX.Y.Z main`（打标签之前跑，联网取 `origin/main` 与规范的远端标签） |
 
 全部门禁见 `.agents/skills/testing-release/SKILL.md`：受影响目标的测试通过后再跑，全部测试只由 CI 跑。
@@ -87,7 +88,7 @@ framework-sdk-rust 是 [XiHan Spec](https://github.com/XiHanFun/framework-spec) 
   1. 规范的提交先在 framework-spec 推送；日常分支可以指向规范已推送的任意提交（RFC-0024「实现钉规范」）。
   2. `git -C spec fetch`，`git -C spec checkout <提交>`。
   3. 重新生成协议代码 `cargo run --manifest-path tools/protogen/Cargo.toml`，生成物一并提交（CI 重新生成并核对）。
-  4. 跑全部门禁；`conformance_vectors.rs` 会指出认领的档里新增的向量，`plugin_conformance.rs` 会跑到运行器的新用例（`CASES` 与运行器的用例表一致）。
+  4. 跑全部门禁；`conformance_vectors.rs` 会指出认领的档里新增的向量。
   5. 只升指针时提交 `build(spec): 规范指针升到 <短哈希>（ADR-NNNN）`；与实现改动同属一个闭环时并进实现的提交，说明写实现的结果并注 ADR，不另写指针哈希。
 - 发预发布或正式版时 `spec/` 必须正好在规范标签上：正式版只钉规范的正式版标签，预发布可以钉 rc 标签（RFC-0024）。
 
@@ -123,7 +124,7 @@ framework-sdk-rust 是 [XiHan Spec](https://github.com/XiHanFun/framework-spec) 
 
 - 改哪个模块，就在 `tests/<模块>.rs` 或模块内的 `#[cfg(test)]` 补测试；优先验证公开可观察行为、错误码与消息键、取消与截止时间、核对顺序和边界容量。
 - 向量回放：新回放的向量加进 `tests/conformance_vectors.rs` 的 `REPLAYED`，不再回放时删掉；`plugin/` 下的向量在打开 feature `plugin` 时回放。
-- 插件运行时：`tests/plugin.rs` 以扮演宿主的 gRPC 客户端核对；`tests/plugin_conformance.rs` 构建示例 echo，用黑盒运行器跑全部用例，CI 在 ubuntu 与 windows 上都跑。缺 Go 时它失败，只有设 `XIHAN_CONFORMANCE_REQUIRED=0` 才打印原因并提前返回（Rust 测试没有运行期的跳过，提前返回会记为通过）。
+- 插件运行时：`tests/plugin.rs` 以扮演宿主的 gRPC 客户端核对；`tests/plugin_conformance.rs` 构建示例 echo，用 `xihan plugin verify` 跑全部用例，CI 在 ubuntu 与 windows 上都跑。缺 .NET 时它失败，只有设 `XIHAN_CONFORMANCE_REQUIRED=0` 才打印原因并提前返回（Rust 测试没有运行期的跳过，提前返回会记为通过）。
 - 两份 README 的 Rust 示例是文档测试（`src/lib.rs` 的 `ReadmeDoctests` / `ReadmeCnDoctests`），不带 feature 也要编译；需要 feature `plugin` 的示例放模块文档或 `examples/`。
 - 修复缺陷先写能复现问题的测试，再改实现；不删除测试、不放宽门禁来通过。
 

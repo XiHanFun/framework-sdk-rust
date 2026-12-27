@@ -4,7 +4,7 @@
 
 | 作业 | 平台 | 步骤 | 失败时 |
 | --- | --- | --- | --- |
-| `test` | ubuntu-latest、windows-latest | 检出含规范 submodule；装 stable Rust（rustfmt、clippy）与 Go（版本取 `spec/conformance/go.mod`）；缓存 cargo 产物（`Swatinem/rust-cache`，另两个作业同样缓存） | — |
+| `test` | ubuntu-latest、windows-latest | 检出含规范 submodule；装 stable Rust（rustfmt、clippy）与 .NET SDK，`dotnet tool restore` 还原 `xihan` 命令；缓存 cargo 产物（`Swatinem/rust-cache`，另两个作业同样缓存） | — |
 | | | `cargo fmt --check` | `cargo fmt` 后复核改动 |
 | | | `cargo clippy --all-targets -- -D warnings` 与 `--features plugin` 各一遍 | 修代码；`missing_docs` 随 `-D warnings` 生效，公开项补中文文档注释 |
 | | | `RUSTDOCFLAGS=-D warnings` 下 `cargo doc --no-deps` 与 `--features plugin` 各一遍 | 修断掉的文档链接与文档注释 |
@@ -26,12 +26,11 @@
 | `tests/primitives.rs`、`invocation.rs`、`manifest.rs`、`pipeline.rs`、`operation.rs` | 默认 | 各模块的向量回放与单元测试 |
 | `tests/conformance_vectors.rs` | 默认 | 认领的档要求的向量都回放或列为缺口 |
 | `tests/plugin.rs` | `plugin` | 扮演宿主的 gRPC 客户端核对插件运行时；`plugin/` 向量 |
-| `tests/plugin_conformance.rs` | `plugin` | 构建 echo，黑盒运行器的全部用例 |
+| `tests/plugin_conformance.rs` | `plugin` | 构建 echo，黑盒核对的全部用例 |
 | crate 内 `#[cfg(test)]` | 两者 | 内部函数，含 `plugin/callback-status.json`、`plugin/deadlines.json`、`plugin/error-reading.json`、`plugin/plugin-messages.json` 的回放 |
 | 文档测试 | 两者 | 模块文档与两份 README 的示例 |
 
-## 黑盒运行器的环境
+## 黑盒核对的环境
 
-- 运行器以 `go run` 从 `spec/conformance` 运行，版本就是锁定的规范；第一次运行要下载 Go 依赖。
-- 本机访问不了默认的 Go 代理与校验和库时，只在当前命令的环境里设 `GOPROXY=https://goproxy.cn,direct` 与 `GOSUMDB=sum.golang.google.cn`，不写进全局配置。
-- 运行器输出 `--json` 时，测试逐项打印 `case`、`passed`、`skipped` 与 `message`，失败的用例从这里看。
+- 命令 `xihan plugin verify` 来自 NuGet 上的 .NET 工具 `XiHan.Framework.Cli`，版本钉在 `.config/dotnet-tools.json`；第一次先 `dotnet tool restore`，升级用 `dotnet tool update XiHan.Framework.Cli`。
+- 测试逐项打印 `case`、`passed`、`skipped` 与 `message`，失败的用例从这里看。

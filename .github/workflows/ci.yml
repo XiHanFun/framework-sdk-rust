@@ -1,7 +1,7 @@
 name: CI
 
 # Rust SDK 的门禁：格式与 clippy（missing_docs 随 -D warnings 生效）、文档、全部测试（读 spec/ 的一致性向量），不带与带 feature plugin
-# 各一遍；插件运行时的黑盒一致性测试用 Go 跑规范子模块里的运行器；最低 Rust 版本；协议生成代码与 .proto 一致。
+# 各一遍；插件运行时的黑盒一致性测试用 xihan plugin verify；最低 Rust 版本；协议生成代码与 .proto 一致。
 on:
   push:
     branches: [main, dev]
@@ -41,12 +41,14 @@ jobs:
       - name: 缓存 cargo 产物
         uses: Swatinem/rust-cache@v2
 
-      # tests/plugin_conformance.rs 用它在 spec/conformance 里 go run 黑盒运行器；版本跟着锁定的规范
-      - name: 安装 Go
-        uses: actions/setup-go@v6
+      - name: 安装 .NET SDK
+        uses: actions/setup-dotnet@v5
         with:
-          go-version-file: spec/conformance/go.mod
-          cache-dependency-path: spec/conformance/go.sum
+          dotnet-version: 10.0.x
+
+      # 黑盒核对用的命令 xihan plugin verify 是 NuGet 上的 .NET 工具，版本钉在 .config/dotnet-tools.json；没有它时一致性测试失败
+      - name: 还原 xihan 命令
+        run: dotnet tool restore
 
       - name: 格式与静态检查
         shell: bash

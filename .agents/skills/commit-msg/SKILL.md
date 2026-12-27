@@ -11,7 +11,7 @@ description: 根据 Rust SDK 当前暂存区生成一行提交信息时使用，
 
 格式：`<type>(<scope>): <中文说明>`。type 使用 `feat`、`fix`、`refactor`、`perf`、`docs`、`style`、`test`、`build`、`ci`、`chore`、`revert`。
 
-scope 用本仓库的模块名：`primitives`、`manifest`、`invocation`、`pipeline`、`operation`、`plugin`；或 `conformance`（一致性向量与运行器测试）、`spec`（只升规范指针）、`docs`、`build`（`Cargo.toml`、格式与生成器配置）、`ci`。
+scope 用本仓库的模块名：`primitives`、`manifest`、`invocation`、`pipeline`、`operation`、`plugin`；或 `conformance`（一致性向量与黑盒核对测试）、`spec`（只升规范指针）、`docs`、`build`（`Cargo.toml`、格式与生成器配置）、`ci`。
 
 - 说明写使用者可感知的结果，跟随规范的改动末尾注 ADR；只升规范指针的写 `build(spec): 规范指针升到 <短哈希>（ADR-NNNN）`，与实现同一提交时不另写指针哈希。
 - 删除、改名或改变公开 API、panic 条件、错误码、消息键或线上编码时使用 `!`，迁移方式写进文档页，不写进提交信息。

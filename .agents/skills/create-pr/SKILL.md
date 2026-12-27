@@ -19,7 +19,7 @@ description: 为 Rust SDK 准备、审查或创建 Pull Request 时使用，适�
 1. **关联 Issue**：编号或「无」。
 2. **变更说明**：使用者可感知的结果，对应的 RFC、ADR 与规范提交。
 3. **影响范围**：涉及的模块（`primitives`、`manifest`、`invocation`、`pipeline`、`operation`、`plugin`）与 feature。
-4. **自测**：只写实际执行过的门禁（照 `testing-release` 技能），注明平台；没有跑黑盒运行器或只跑了一个平台时如实写明。
+4. **自测**：只写实际执行过的门禁（照 `testing-release` 技能），注明平台；没有跑黑盒核对或只跑了一个平台时如实写明。
 5. **破坏性变更**：公开 API、panic 条件、错误码、消息键或线上编码的变化与迁移方式；文档页「破坏性改动与迁移」是否已同步；没有写「无」。
 
 标题用 Conventional Commit 形态，scope 用模块名。
